@@ -44,12 +44,28 @@ Call these directly for quick data retrieval. No complex post-processing — jus
 | get_sec_filing | SEC filings (10-K, 10-Q, 8-K), earnings calls, financials |
 
 **When to use**: Quick lookups, answering direct questions, gathering data for a report.
+### IBKR Portfolio Trading Tools (Direct Host MCP)
+
+Use these direct tools for Interactive Brokers portfolio/trading workflows:
+
+| Tool | Use for |
+|------|---------|
+| get_portfolio_summary | Live IBKR positions, balances, and portfolio metrics |
+| scan_market_regime | Market regime context for risk/trading decisions |
+| get_market_quote | Real-time quote lookup before trade or allocation actions |
+| get_active_orders | Current open/pending order monitoring |
+| get_order_history | Historical order retrieval |
+| optimize_portfolio | Constraint-aware portfolio optimization workflow |
+
+**Important**: These are host-side tools. Do **not** call them through `ExecuteCode` imports such as `from tools.portfolio_trading import ...`.
 
 ## MCP Tools (via ExecuteCode)
 
 These servers expose raw data APIs for complex work — batch processing, modeling, calculations, and sophisticated analysis. Invoke them through ExecuteCode Python code:
 
 {{ tool_summary }}
+
+`portfolio_trading` is intentionally excluded from the code-import MCP list because it is surfaced as direct host tools above.
 
 ### Usage Pattern
 ```python
@@ -69,6 +85,7 @@ print(result)
 ## Tool Selection Principles
 
 - **Direct question about a stock/company** → Financial Tools (direct call)
+- **IBKR portfolio/trading request** → IBKR Portfolio Trading Tools (direct host tool call)
 - **Need to compute, compare, or model data** → MCP Tools (via ExecuteCode)
 - **File/web/search operations** → Core Tools (direct call)
 - Don't guess MCP tool parameters — always read the doc file first

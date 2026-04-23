@@ -306,6 +306,7 @@ def build_tool_summary_from_registry(
     mcp_registry: Any,
     *,
     mode: str = "full",
+    excluded_servers: set[str] | None = None,
 ) -> str:
     """Build a formatted MCP tool summary from a registry instance.
 
@@ -315,6 +316,8 @@ def build_tool_summary_from_registry(
     Args:
         mcp_registry: MCP registry instance (or None/falsy).
         mode: Tool exposure mode ("summary", "detailed", or "full").
+        excluded_servers: Optional set of MCP server names to omit from
+            code-import tool summary output.
 
     Returns:
         Formatted tool summary string, or "" on failure.
@@ -322,17 +325,23 @@ def build_tool_summary_from_registry(
     if not mcp_registry:
         return ""
     try:
+        excluded = excluded_servers or set()
         tools_by_server = mcp_registry.get_all_tools()
         if not tools_by_server:
             return ""
         tools_dict = {
             server_name: [tool.to_dict() for tool in tools]
             for server_name, tools in tools_by_server.items()
+            if server_name not in excluded
         }
+        if not tools_dict:
+            return ""
         server_configs: dict[str, Any] = {}
         if hasattr(mcp_registry, "config") and hasattr(mcp_registry.config, "mcp"):
             server_configs = {
-                s.name: s for s in mcp_registry.config.mcp.servers if s.enabled
+                s.name: s
+                for s in mcp_registry.config.mcp.servers
+                if s.enabled and s.name not in excluded
             }
         return format_tool_summary(tools_dict, mode=mode, server_configs=server_configs)
     except Exception:

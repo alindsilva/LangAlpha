@@ -10,6 +10,7 @@ import structlog
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamablehttp_client
 
 from ptc_agent.config.core import CoreConfig, MCPServerConfig
 
@@ -20,6 +21,41 @@ logger = structlog.get_logger(__name__)
 # our process instead.  Needs a real FD because the MCP SDK passes it as
 # stderr to subprocess.Popen.
 _devnull = open(os.devnull, "w")  # noqa: SIM115
+
+
+def _extract_http_status(e: BaseException) -> int | None:
+    """Recursively extract HTTP status code from exception, its context, or groups.
+
+    Essential for streamable_http because the SDK wraps connection failures in
+    ExceptionGroups (anyio) or generic exceptions. Note: ``e.response`` may not
+    be an httpx response — some non-HTTP exceptions (SMTP, SDK wrappers) also
+    expose a ``response`` attribute, so we only return when ``status_code`` is
+    a real integer and otherwise keep walking.
+    """
+    # Prefer a concrete status on this exception, but keep walking if absent.
+    resp = getattr(e, "response", None)
+    if resp is not None:
+        status = getattr(resp, "status_code", None)
+        if status is not None:
+            return status
+
+    # Handle ExceptionGroup (Python 3.11+)
+    if isinstance(e, BaseExceptionGroup):
+        for sub_e in e.exceptions:
+            if (status := _extract_http_status(sub_e)) is not None:
+                return status
+
+    # Check context and cause
+    if e.__context__ is not None and (
+        status := _extract_http_status(e.__context__)
+    ) is not None:
+        return status
+    if e.__cause__ is not None and (
+        status := _extract_http_status(e.__cause__)
+    ) is not None:
+        return status
+
+    return None
 
 
 class MCPToolInfo:
@@ -79,9 +115,7 @@ class MCPToolInfo:
 
         # Look for common type indicators after "Returns:"
         match = re.search(
-            r"Returns?:\s*\n?\s*(\w+(?:\[[\w,\s]+\])?)",
-            self.description,
-            re.IGNORECASE
+            r"Returns?:\s*\n?\s*(\w+(?:\[[\w,\s]+\])?)", self.description, re.IGNORECASE
         )
 
         if match:
@@ -150,19 +184,38 @@ class MCPServerConnector:
     # Prevents leaking host secrets (ANTHROPIC_API_KEY, DB_PASSWORD, etc.)
     # to MCP discovery processes. Servers that need additional env vars
     # must declare them explicitly in their config's `env:` block.
-    _SAFE_ENV_VARS = frozenset({
-        # OS basics
-        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG",
-        "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
-        # Temp dirs
-        "TMPDIR", "TMP", "TEMP",
-        # Node.js (MCP servers are often npx packages)
-        "NODE_PATH", "NPM_CONFIG_PREFIX", "NODE_OPTIONS", "NODE_ENV",
-        # Python (for uv/pip-based MCP servers)
-        "PYTHONPATH", "VIRTUAL_ENV",
-        # XDG
-        "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-    })
+    _SAFE_ENV_VARS = frozenset(
+        {
+            # OS basics
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "TERM",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "LC_MESSAGES",
+            # Temp dirs
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            # Node.js (MCP servers are often npx packages)
+            "NODE_PATH",
+            "NPM_CONFIG_PREFIX",
+            "NODE_OPTIONS",
+            "NODE_ENV",
+            # Python (for uv/pip-based MCP servers)
+            "PYTHONPATH",
+            "VIRTUAL_ENV",
+            # XDG
+            "XDG_RUNTIME_DIR",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+        }
+    )
 
     def _prepare_env(self) -> dict[str, str]:
         """Prepare environment variables by expanding placeholders.
@@ -226,6 +279,34 @@ class MCPServerConnector:
 
         return expanded_url
 
+    def _expand_headers(self) -> dict[str, str]:
+        """Expand environment variable placeholders in headers.
+
+        Returns:
+            Dictionary with expanded header values
+        """
+        expanded_headers = {}
+        for key, value in self.config.headers.items():
+            expanded_value = os.path.expandvars(value)
+            expanded_headers[key] = expanded_value
+
+            if "${" in value and expanded_value != value:
+                logger.debug(
+                    "Expanded header environment variable",
+                    server=self.config.name,
+                    header=key,
+                )
+
+            # Warn if expansion failed (env var not set)
+            if "${" in expanded_value:
+                logger.warning(
+                    "Header contains unexpanded environment variables - check if env var is set",
+                    server=self.config.name,
+                    header=key,
+                )
+
+        return expanded_headers
+
     async def __aenter__(self) -> "MCPServerConnector":
         """Enter async context manager - start connection task.
 
@@ -269,9 +350,14 @@ class MCPServerConnector:
                     msg = f"URL required for HTTP transport: {self.config.name}"
                     raise ValueError(msg)
 
+                headers = self._expand_headers()
+                headers.setdefault("Content-Type", "application/json")
+
                 # HTTP transport doesn't use ClientSession - we make direct requests
                 self._http_url = url
-                self._http_client = httpx.AsyncClient(timeout=60.0)
+                self._http_client = httpx.AsyncClient(
+                    timeout=float(self.config.timeout), headers=headers
+                )
                 self._message_id = 0
 
                 # Discover tools via HTTP
@@ -303,7 +389,12 @@ class MCPServerConnector:
                     msg = f"URL required for SSE transport: {self.config.name}"
                     raise ValueError(msg)
 
-                async with sse_client(url) as (read_stream, write_stream), ClientSession(read_stream, write_stream) as session:
+                # Pass expanded headers if present; collapses empty dict to None for the SDK
+                headers = self._expand_headers() or None
+                async with (
+                    sse_client(url, headers=headers) as (read_stream, write_stream),
+                    ClientSession(read_stream, write_stream) as session,
+                ):
                     self.session = session
 
                     # Initialize and discover tools
@@ -326,6 +417,53 @@ class MCPServerConnector:
                         "MCP SSE connection disconnect signaled",
                         server=self.config.name,
                     )
+
+            elif self.config.transport == "streamable_http":
+                # Streamable HTTP transport (mcp 1.x)
+                url = self._expand_url()
+                if not url:
+                    msg = f"URL required for streamable_http transport: {self.config.name}"
+                    raise ValueError(msg)
+
+                # Pass expanded headers if present; collapses empty dict to None for the SDK
+                headers = self._expand_headers() or None
+                try:
+                    async with streamablehttp_client(
+                        url,
+                        headers=headers,
+                        timeout=self.config.timeout,
+                        sse_read_timeout=self.config.sse_read_timeout,
+                    ) as (read_stream, write_stream, _get_session_id):
+                        async with ClientSession(read_stream, write_stream) as session:
+                            self.session = session
+
+                            # Initialize and discover tools
+                            await self.session.initialize()
+                            await self._discover_tools_with_retry()
+
+                            logger.debug(
+                                "MCP streamable_http connection established",
+                                server=self.config.name,
+                            )
+
+                            # Signal that connection is ready
+                            self._ready.set()
+
+                            # Keep contexts alive until disconnect is signaled
+                            await self._disconnect_event.wait()
+
+                            logger.debug(
+                                "MCP streamable_http connection disconnect signaled",
+                                server=self.config.name,
+                            )
+                except Exception as e:
+                    if (status_code := _extract_http_status(e)) in (401, 403):
+                        logger.warning(
+                            "MCP Server Access Denied: Check Cloudflare Access credentials",
+                            server=self.config.name,
+                            status_code=status_code,
+                        )
+                    raise
             else:
                 # Stdio transport (default) - use command-based connection
                 if not self.config.command:
@@ -337,7 +475,10 @@ class MCPServerConnector:
                 )
 
                 # Proper nested async with pattern (MCP SDK best practice)
-                async with stdio_client(server_params, errlog=_devnull) as (read_stream, write_stream):
+                async with stdio_client(server_params, errlog=_devnull) as (
+                    read_stream,
+                    write_stream,
+                ):
                     async with ClientSession(read_stream, write_stream) as session:
                         self.session = session
 
@@ -368,6 +509,7 @@ class MCPServerConnector:
 
             # Log with full exception details
             import traceback
+
             error_details = traceback.format_exc()
 
             logger.error(
@@ -376,6 +518,30 @@ class MCPServerConnector:
                 error=str(e),
                 error_type=type(e).__name__,
                 traceback=error_details,
+            )
+
+    def _apply_tool_allowlist(self) -> None:
+        """Filter self.tools based on the allowlist in config."""
+        if not self.config.tools:
+            return
+
+        allowlist = set(self.config.tools)
+        before = len(self.tools)
+        self.tools = [t for t in self.tools if t.name in allowlist]
+
+        if len(self.tools) != before:
+            logger.debug(
+                "Filtered MCP tools",
+                server=self.config.name,
+                before=before,
+                after=len(self.tools),
+            )
+
+        if missing := (allowlist - {t.name for t in self.tools}):
+            logger.warning(
+                "Allowlisted tools not found on server",
+                server=self.config.name,
+                missing=sorted(missing),
             )
 
     async def _discover_tools(self) -> None:
@@ -396,6 +562,9 @@ class MCPServerConnector:
                     server_name=self.config.name,
                 )
                 self.tools.append(tool_info)
+
+            # Apply tool allowlist if configured
+            self._apply_tool_allowlist()
 
             logger.debug(
                 "Discovered tools",
@@ -420,13 +589,14 @@ class MCPServerConnector:
                 "jsonrpc": "2.0",
                 "id": self._message_id,
                 "method": "tools/list",
-                "params": {}
+                "params": {},
             }
 
+            # httpx automatically merges request-level headers with client defaults
             response = await self._http_client.post(
                 self._http_url,
                 json=request,
-                headers={"Content-Type": "application/json"}
+                headers={"Content-Type": "application/json"},
             )
             response.raise_for_status()
             result = response.json()
@@ -447,6 +617,9 @@ class MCPServerConnector:
                     server_name=self.config.name,
                 )
                 self.tools.append(tool_info)
+
+            # Apply tool allowlist if configured
+            self._apply_tool_allowlist()
 
             logger.debug(
                 "Discovered tools via HTTP",
@@ -477,16 +650,12 @@ class MCPServerConnector:
             "jsonrpc": "2.0",
             "id": self._message_id,
             "method": "tools/call",
-            "params": {
-                "name": tool_name,
-                "arguments": arguments
-            }
+            "params": {"name": tool_name, "arguments": arguments},
         }
 
+        # httpx automatically merges request-level headers with client defaults
         response = await self._http_client.post(
-            self._http_url,
-            json=request,
-            headers={"Content-Type": "application/json"}
+            self._http_url, json=request, headers={"Content-Type": "application/json"}
         )
         response.raise_for_status()
         result = response.json()
@@ -515,7 +684,7 @@ class MCPServerConnector:
 
                 # Got empty tools list - might be timing issue
                 if attempt < max_retries - 1:
-                    wait_time = 0.5 * (2 ** attempt)
+                    wait_time = 0.5 * (2**attempt)
                     logger.warning(
                         "Tool discovery returned 0 tools, retrying",
                         server=self.config.name,
@@ -528,7 +697,7 @@ class MCPServerConnector:
                 if attempt == max_retries - 1:
                     raise
 
-                wait_time = 0.5 * (2 ** attempt)
+                wait_time = 0.5 * (2**attempt)
                 logger.warning(
                     "Tool discovery failed, retrying",
                     server=self.config.name,
@@ -559,7 +728,9 @@ class MCPServerConnector:
             # Route to appropriate transport
             if self.config.transport == "http":
                 result = await self._call_tool_http(tool_name, arguments)
-                logger.debug("MCP tool call completed", server=self.config.name, tool=tool_name)
+                logger.debug(
+                    "MCP tool call completed", server=self.config.name, tool=tool_name
+                )
 
                 # HTTP returns dict directly
                 if isinstance(result, dict) and "content" in result:
@@ -576,10 +747,16 @@ class MCPServerConnector:
 
             result = await self.session.call_tool(tool_name, arguments)
 
-            logger.debug("MCP tool call completed", server=self.config.name, tool=tool_name)
+            logger.debug(
+                "MCP tool call completed", server=self.config.name, tool=tool_name
+            )
 
             # Extract content from result
-            if hasattr(result, "content") and result.content and len(result.content) > 0:
+            if (
+                hasattr(result, "content")
+                and result.content
+                and len(result.content) > 0
+            ):
                 # Return first content item's text
                 content_item = result.content[0]
                 if hasattr(content_item, "text"):

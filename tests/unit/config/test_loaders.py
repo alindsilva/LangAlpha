@@ -12,13 +12,10 @@ Covers:
 - generate_config_template()
 """
 
-import asyncio
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from ptc_agent.config.agent import AgentConfig, LLMConfig
 from ptc_agent.config.loaders import generate_config_template, load_from_dict
 
 
@@ -257,6 +254,35 @@ class TestLoadFromDictMCP:
         assert len(config.mcp.servers) == 2
         assert config.mcp.servers[0].name == "tavily"
         assert config.mcp.servers[1].enabled is False
+
+    def test_with_mcp_servers_full(self):
+        """Test loading full MCPServerConfig with new headers and tools fields."""
+        data = _full_config_dict()
+        data["mcp"]["servers"] = [
+            {
+                "name": "full-server",
+                "transport": "streamable_http",
+                "url": "https://example.com/mcp",
+                "headers": {"X-Test": "value", "Auth": "${AUTH_VAR}"},
+                "tools": ["tool1", "tool2"],
+            }
+        ]
+        config = load_from_dict(data)
+        server = config.mcp.servers[0]
+        assert server.transport == "streamable_http"
+        assert server.headers == {"X-Test": "value", "Auth": "${AUTH_VAR}"}
+        assert server.tools == ["tool1", "tool2"]
+
+    def test_with_mcp_servers_defaults(self):
+        """Test that MCPServerConfig defaults are applied when fields are missing."""
+        data = _full_config_dict()
+        data["mcp"]["servers"] = [{"name": "default-server"}]
+        config = load_from_dict(data)
+        server = config.mcp.servers[0]
+        assert server.headers == {}
+        assert server.tools is None
+        assert server.timeout == 120
+        assert server.sse_read_timeout == 300
 
 
 # ---------------------------------------------------------------------------

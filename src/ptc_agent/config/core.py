@@ -68,11 +68,17 @@ class MCPServerConfig(BaseModel):
     enabled: bool = True  # Whether this server is enabled (default: True)
     description: str = ""  # What the MCP server does
     instruction: str = ""  # When/how to use this server
-    transport: Literal["stdio", "sse", "http"] = "stdio"
+    # The underscore form 'streamable_http' matches the SDK module name:
+    # mcp.client.streamable_http
+    transport: Literal["stdio", "sse", "http", "streamable_http"] = "stdio"
     command: str | None = None
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
     url: str | None = None  # For SSE/HTTP transports
+    headers: dict[str, str] = Field(default_factory=dict)  # For SSE/HTTP transports
+    tools: list[str] | None = None  # Optional tool allowlist
+    timeout: int = 120  # Connection/request timeout in seconds
+    sse_read_timeout: int = 300  # SSE stream read timeout in seconds
     tool_exposure_mode: Literal["summary", "detailed"] | None = None  # Per-server override
 
 

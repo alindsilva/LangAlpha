@@ -163,7 +163,11 @@ class SubagentCompiler:
 
     def _build_tool_summary(self) -> str:
         """Build MCP tool summary if mcp_registry is available."""
-        return build_tool_summary_from_registry(self._mcp_registry, mode="full")
+        return build_tool_summary_from_registry(
+            self._mcp_registry,
+            mode="full",
+            excluded_servers={"portfolio_trading"},
+        )
 
     def _load_preloaded_skills(self, defn: SubagentDefinition) -> str:
         """Load SKILL.md content for preloaded skills."""

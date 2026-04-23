@@ -7,14 +7,14 @@
 
 llm:
   # Model name from src/llms/manifest/models.json
-  name: "qwen3.5-plus"
-  flash: "qwen3.6-flash"
-  compaction: "qwen3.6-flash" # defaults to flash model
-  fetch: "qwen3.6-flash"         # defaults to flash model
+  name: "gemini-3-flash"
+  flash: "gemini-3.1-flash-lite"
+  compaction: "gemini-3.1-flash-lite" # defaults to flash model
+  fetch: "gemini-3.1-flash-lite"      # defaults to flash model
   fallback:
-    - "kimi-k2.5"
-    - "minimax-m2.7"
-    - "glm-5-turbo"
+    - "claude-sonnet-4-6"
+    - "gpt-5.4"
+    - "gemini-3.1-pro"
 
 sandbox:
   # Provider selection: "daytona" (cloud) or "docker" (local).
@@ -169,6 +169,26 @@ mcp:
       args: ["mcp"]
       env: {}
 
+    - name: "portfolio_trading"
+      enabled: true
+      description: "Interactive Brokers portfolio, trading, market regime, and order management (via Cloudflare tunnel)"
+      instruction: |
+        Use for IBKR-backed portfolio and trading workflows: fetch current positions/balances, scan macro market regime, get real-time quotes,
+        review active/historical orders, and run portfolio optimization. NEVER execute live trades without explicit user approval.
+      tool_exposure_mode: "detailed"
+      transport: "streamable_http"
+      url: "https://mcp-ibkr.casadsilva.com/mcp"
+      headers:
+        CF-Access-Client-Id: "${IBKR_CF_CLIENT_ID}"
+        CF-Access-Client-Secret: "${IBKR_CF_CLIENT_SECRET}"
+      tools:
+        - get_portfolio_summary
+        - scan_market_regime
+        - get_market_quote
+        - get_active_orders
+        - get_order_history
+        - optimize_portfolio
+
     # Not enabled in Porduction or maintained by us
     - name: "alphavantage"
       enabled: false
@@ -206,7 +226,7 @@ storage:
   # Cloud storage provider for image/chart/file uploads and avator
   # All credentials and settings are loaded from .env file
   # Options: s3, r2, oss, none (to disable uploads)
-  provider: "s3"
+  provider: "r2"
 
 logging:
   # Logging configuration

@@ -23,6 +23,7 @@ from .file_ops import create_filesystem_tools
 from .glob import create_glob_tool
 from .grep import create_grep_tool
 from .preview_url import create_preview_url_tool
+from .portfolio_trading_host import create_portfolio_trading_host_tools
 from .show_widget import create_show_widget_tool
 from .think import think_tool
 
@@ -56,6 +57,8 @@ __all__ = [
     "create_grep_tool",
     # Preview URL
     "create_preview_url_tool",
+    # Host-side MCP wrappers
+    "create_portfolio_trading_host_tools",
     # Show Widget
     "create_show_widget_tool",
     # Research

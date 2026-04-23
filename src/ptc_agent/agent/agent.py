@@ -74,6 +74,7 @@ from ptc_agent.agent.tools import (
     create_filesystem_tools,
     create_glob_tool,
     create_grep_tool,
+    create_portfolio_trading_host_tools,
     create_preview_url_tool,
     create_show_widget_tool,
     TodoWrite,
@@ -222,7 +223,9 @@ class PTCAgent:
     def _get_tool_summary(self, mcp_registry: MCPRegistry) -> str:
         """Get formatted tool summary for prompts."""
         return build_tool_summary_from_registry(
-            mcp_registry, mode=self.config.mcp.tool_exposure_mode
+            mcp_registry,
+            mode=self.config.mcp.tool_exposure_mode,
+            excluded_servers={"portfolio_trading"},
         )
 
     def create_agent(
@@ -344,6 +347,10 @@ class PTCAgent:
             screen_stocks,  # Stock screener with filters
         ]
         tools.extend(finance_tools)
+
+        # Add host-side IBKR portfolio trading MCP wrappers
+        portfolio_trading_host_tools = create_portfolio_trading_host_tools(mcp_registry)
+        tools.extend(portfolio_trading_host_tools)
 
         # Default to subagents from config if none specified
         if subagent_names is None:
@@ -474,7 +481,7 @@ class PTCAgent:
             "bash": [bash_tool],
             "filesystem": list(filesystem_tools) if filesystem_tools else [],
             "web_search": [web_search_tool, web_fetch_tool],
-            "finance": finance_tools,
+            "finance": [*finance_tools, *portfolio_trading_host_tools],
             "think": [think_tool],
             "todo": [TodoWrite],
         }
